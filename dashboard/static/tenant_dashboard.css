@@ -88,3 +88,13 @@ html[dir="rtl"] .tenant-dashboard .workspace-nav a,html[dir="rtl"] .tenant-dashb
 .skeleton{color:transparent!important;background:var(--surface-subtle);border-radius:var(--radius-sm);animation:skeleton-pulse 1.4s ease-in-out infinite}
 @keyframes skeleton-pulse{0%,100%{opacity:1}50%{opacity:.45}}
 @media(prefers-reduced-motion:reduce){.skeleton{animation:none}}
+
+.settings-form.automation-off [data-mode-panel]{opacity:.55}
+.tenant-dashboard summary{list-style:none}
+.tenant-dashboard summary::-webkit-details-marker{display:none}
+.tenant-dashboard summary::before{content:"\203A";display:inline-block;margin-right:6px;font-weight:700;transition:transform .15s ease}
+.tenant-dashboard details[open] summary::before{transform:rotate(90deg)}
+
+.account-identity{display:flex;align-items:center;gap:12px}.account-avatar{width:48px;height:48px;border-radius:50%;object-fit:cover;flex:none}.account-avatar-fallback{display:grid;place-items:center;background:var(--surface-subtle);color:var(--text);font-size:1.25rem;font-weight:800}.account-avatar-small{width:22px;height:22px;margin-right:6px;vertical-align:-5px}.account-switcher a{display:inline-flex;align-items:center}
+
+.calendar-grid-section{margin:24px 0}.calendar-nav{display:flex;gap:8px}.calendar-nav .button{min-height:36px;padding:6px 12px}.calendar-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}.calendar-weekday{padding:8px 4px;color:var(--muted);font-size:.75rem;font-weight:800;text-align:center;text-transform:uppercase}.calendar-day{min-height:56px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}.calendar-day-empty{background:transparent;border-color:transparent}.calendar-day-today{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}.calendar-day-busy{background:var(--surface-subtle)}.calendar-day-number{display:block;font-weight:800}.calendar-day-count{display:inline-block;margin-top:4px;padding:1px 7px;border-radius:999px;background:var(--primary);color:#fff;font-size:.75rem;font-weight:800}

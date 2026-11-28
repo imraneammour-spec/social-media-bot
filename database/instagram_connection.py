@@ -6,6 +6,7 @@ import hmac
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import requests
 from sqlalchemy import select
@@ -59,7 +60,7 @@ def _normalized_user_id(value: object) -> uuid.UUID:
         raise _connection_error() from None
 
 
-def _validated_discovery(discovery: object) -> tuple[str, str | None]:
+def _validated_discovery(discovery: object) -> tuple[str, str | None, str | None]:
     instagram_user_id = getattr(discovery, "instagram_user_id", None)
     if not isinstance(instagram_user_id, str) or not INSTAGRAM_EXTERNAL_ID_PATTERN.fullmatch(
         instagram_user_id
@@ -73,7 +74,22 @@ def _validated_discovery(discovery: object) -> tuple[str, str | None]:
         username = None
     if username is not None and len(username) > 255:
         username = None
-    return instagram_user_id, username
+    profile_picture_url = getattr(discovery, "profile_picture_url", None)
+    if not isinstance(profile_picture_url, str):
+        profile_picture_url = None
+    else:
+        profile_picture_url = profile_picture_url.strip() or None
+    if profile_picture_url is not None:
+        parsed = urlsplit(profile_picture_url)
+        if (
+            len(profile_picture_url) > 2048
+            or parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+        ):
+            profile_picture_url = None
+    return instagram_user_id, username, profile_picture_url
 
 
 def _validated_token_result(token_result: object) -> tuple[str, int | None, list[str] | None]:
@@ -318,9 +334,9 @@ def _validated_connection_inputs(
     discovery: InstagramAccountDiscovery,
     token_result: InstagramOAuthTokenResult,
     now: datetime | None,
-) -> tuple[uuid.UUID, str, str | None, str, datetime | None, list[str] | None, datetime]:
+) -> tuple[uuid.UUID, str, str | None, str | None, str, datetime | None, list[str] | None, datetime]:
     normalized_user_id = _normalized_user_id(user_id)
-    instagram_user_id, username = _validated_discovery(discovery)
+    instagram_user_id, username, profile_picture_url = _validated_discovery(discovery)
     token, expires_in, scopes = _validated_token_result(token_result)
     legacy_id = str(legacy_instagram_user_id or "").strip()
     if legacy_id and hmac.compare_digest(instagram_user_id, legacy_id):
@@ -330,6 +346,7 @@ def _validated_connection_inputs(
         normalized_user_id,
         instagram_user_id,
         username,
+        profile_picture_url,
         token,
         _expiry_at(current_time, expires_in),
         scopes,
@@ -343,6 +360,7 @@ def _stage_discovered_connection(
     user_id: uuid.UUID,
     instagram_user_id: str,
     username: str | None,
+    profile_picture_url: str | None = None,
     access_token: str,
     expiry: datetime | None,
     scopes: list[str] | None,
@@ -366,6 +384,9 @@ def _stage_discovered_connection(
         db_session.flush()
     if username is not None:
         account.username = username
+    if profile_picture_url is not None:
+        # A reconnect that returns no avatar keeps the stored one.
+        account.profile_picture_url = profile_picture_url
     account.provider = "instagram"
     account.connection_status = connection_status
     account.connected_at = current_time if connection_status == "connected" else None
@@ -403,7 +424,7 @@ def persist_discovered_instagram_connection(
     """
 
     try:
-        normalized_user_id, instagram_user_id, username, token, expiry, scopes, current_time = (
+        normalized_user_id, instagram_user_id, username, profile_picture_url, token, expiry, scopes, current_time = (
             _validated_connection_inputs(
                 user_id=user_id,
                 legacy_instagram_user_id=legacy_instagram_user_id,
@@ -418,6 +439,7 @@ def persist_discovered_instagram_connection(
                 user_id=normalized_user_id,
                 instagram_user_id=instagram_user_id,
                 username=username,
+                profile_picture_url=profile_picture_url,
                 access_token=token,
                 expiry=expiry,
                 scopes=scopes,
@@ -496,7 +518,7 @@ def complete_discovered_instagram_connection(
     """
 
     try:
-        normalized_user_id, instagram_user_id, username, token, expiry, scopes, current_time = (
+        normalized_user_id, instagram_user_id, username, profile_picture_url, token, expiry, scopes, current_time = (
             _validated_connection_inputs(
                 user_id=user_id,
                 legacy_instagram_user_id=legacy_instagram_user_id,
@@ -513,6 +535,7 @@ def complete_discovered_instagram_connection(
                     user_id=normalized_user_id,
                     instagram_user_id=instagram_user_id,
                     username=username,
+                    profile_picture_url=profile_picture_url,
                     access_token=token,
                     expiry=expiry,
                     scopes=scopes,

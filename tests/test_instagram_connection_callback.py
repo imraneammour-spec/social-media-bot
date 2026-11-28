@@ -325,7 +325,10 @@ class InstagramConnectionCallbackTest(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 502)
-        self.assertEqual(response.get_data(as_text=True), "Instagram connection could not be completed.")
+        page = response.get_data(as_text=True)
+        self.assertIn("Instagram connection could not be completed.", page)
+        self.assertIn("CONNECTION_FAILED", page)
+        self.assertIn("Try again", page)
         self.assertEqual(warning.call_args_list[0].args, ("credential_persistence_failed",))
         self.assertEqual(
             warning.call_args_list[1].args,

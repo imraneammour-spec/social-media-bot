@@ -138,6 +138,28 @@ class CredentialEncryptionTest(unittest.TestCase):
             )
             self.assertEqual(rotated.encryption_key_id, "KEY_2026_02")
 
+    def test_numeric_key_id_loads_like_a_letter_key_id(self):
+        """Regression: a numeric key id such as "1" must load the keyring.
+
+        Heroku once carried INSTAGRAM_CREDENTIAL_KEY_1 with active id "1";
+        the old pattern required a leading letter, so the keyring raised on
+        every load — which the Instagram callback does only after a
+        successful token exchange, producing a 503 after Meta had approved.
+        """
+
+        keyring = credential_keyring_from_environment(
+            self._environment("1", {"1": self.old_key})
+        )
+        self.assertEqual(keyring.active_key_id, "1")
+        encrypted = encrypt_access_token(self.token, keyring)
+        self.assertEqual(encrypted.encryption_key_id, "1")
+        self.assertEqual(
+            decrypt_access_token(
+                encrypted.token_ciphertext, encrypted.encryption_key_id, keyring
+            ),
+            self.token,
+        )
+
     def test_invalid_or_missing_key_configuration_never_leaks_token_or_key_material(self):
         with self.assertRaises(CredentialConfigurationError) as invalid_key_id:
             credential_keyring_from_environment(

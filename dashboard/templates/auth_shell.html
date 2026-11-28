@@ -30,6 +30,7 @@
         </div>
     </header>
     <main class="auth-main" id="main-content" tabindex="-1">
+        {% if notice %}<p class="auth-success" role="status">{{ t(notice) }}</p>{% endif %}
         <div class="auth-card">
             {% block auth_content %}{% endblock %}
         </div>

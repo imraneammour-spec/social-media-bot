@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hmac
 import uuid
-from datetime import datetime, timezone
+from calendar import month_name, monthrange
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from functools import wraps
 
@@ -25,6 +26,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from auth import (
     SUPPORT_EMAIL,
+    _rate_limit_allowed,
     action_reference_for_account,
     authentication_available,
     csrf_token,
@@ -122,8 +124,9 @@ CONTENT_VIDEO_CODEC_MESSAGE = "Reels need an MP4 or MOV video using the H.264 or
 CONTENT_VIDEO_UNREADABLE_MESSAGE = "Choose a valid MP4 or MOV video file."
 CONTENT_VIDEO_UPLOAD_UNAVAILABLE_MESSAGE = "Video upload is temporarily unavailable. You can use a public HTTPS video link instead."
 CONTENT_VIDEO_UPLOAD_FAILED_MESSAGE = "Video upload could not be completed. Try again or use a public HTTPS video link."
-CONTENT_VIDEO_URL_MESSAGE = "Enter a public HTTPS MP4 or MOV video link without embedded credentials."
-CONTENT_VIDEO_COVER_MESSAGE = "Enter a public HTTPS JPEG cover image link without embedded credentials."
+CONTENT_IMAGE_URL_MESSAGE = "An image is required to save a draft. Upload a JPEG or paste a public HTTPS image link."
+CONTENT_VIDEO_URL_MESSAGE = "A video is required to save a Reel draft. Upload an MP4 or MOV video or paste a public HTTPS video link."
+CONTENT_VIDEO_COVER_MESSAGE = "The cover must be a public HTTPS link to a JPEG image."
 CONTENT_VIDEO_VALIDATION_MESSAGES = {
     "video_too_large": CONTENT_VIDEO_TOO_LARGE_MESSAGE,
     "video_too_short": CONTENT_VIDEO_TOO_SHORT_MESSAGE,
@@ -231,21 +234,11 @@ def _tenant_context():
             _workspace_unavailable(),
         )
 
-    if not accounts:
-        # The legacy /dashboard route is retired and redirects to /app,
-        # so sending a no-accounts user there would loop back here.
-        # Onboarding renders the Instagram connect step (200) for a
-        # profile-less legacy user, which is where an account gets added.
-        return (
-            None,
-            None,
-            _cache_control(
-                redirect(
-                    url_for("onboarding")
-                )
-            ),
-        )
-
+    # No silent bounce to onboarding: a user whose onboarding is
+    # complete but who has not connected Instagram yet gets the
+    # no-account dashboard page (banner + Connect Instagram) from
+    # _require_tenant instead. The onboarding redirect above stays
+    # only for the onboarding flow itself.
     return user, accounts, None
 
 
@@ -306,6 +299,7 @@ def _account_payload(
     for account in accounts:
         item = {
             "username": account.username,
+            "profile_picture_url": getattr(account, "profile_picture_url", None),
             "selection_ref": action_reference_for_account(
                 user.id,
                 account.instagram_account_id,
@@ -541,6 +535,29 @@ def _render_page(
     )
 
 
+
+def _render_no_account_page(user):
+    """Render the no-Instagram-connected dashboard state (200, branded).
+
+    Shown when onboarding is complete but no Instagram account is
+    connected yet. Billing (/app/billing, login-only) and pricing
+    (/pricing, public) stay reachable from here; settings and content
+    need an account because their data is per-account.
+    """
+
+    locale = locale_context(session_locale(browser_session))
+    return _cache_control(
+        render_template(
+            "app_no_account.html",
+            current_user=user,
+            csrf_token=csrf_token(),
+            locale=locale,
+            locale_options=LOCALE_META,
+            t=lambda key, **values: translate(locale["code"], key, **values),
+        )
+    )
+
+
 def _require_tenant(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
@@ -548,6 +565,15 @@ def _require_tenant(view):
 
         if response is not None:
             return response
+
+        if not accounts:
+            # Authenticated, onboarding complete, no Instagram connected:
+            # show the dashboard banner page instead of bouncing to
+            # onboarding or returning a bare 404. Reads (GET) stay
+            # explorable; actions (POST) still need an account.
+            if request.method == "GET":
+                return _render_no_account_page(user)
+            return _safe_account_unavailable()
 
         selected = _selected_account(
             user,
@@ -1058,7 +1084,9 @@ def _submitted_automation_presentation(automation):
     return presentation
 
 
-def _update_automation_config(selected, *, internal_prompt_access=False):
+def _update_automation_config(selected, *, internal_prompt_access=False, force_disabled=False):
+    """Save automation settings; with ``force_disabled`` (draft save) the
+    automation stays off even if the enable checkbox is ticked."""
     session_factory = getattr(
         _auth_state(),
         "session_factory",
@@ -1146,6 +1174,7 @@ def _update_automation_config(selected, *, internal_prompt_access=False):
             config.enabled = (
                 request.form.get("enabled")
                 == "on"
+                and not force_disabled
             )
 
             config.trigger_keywords = list(selected_values["trigger_keywords"])
@@ -1410,6 +1439,63 @@ def _render_admin_page(user, session_factory, *, confirm_delete_user_id=None):
     )
 
 
+def _calendar_month_grid(agenda_content, year, month, today):
+    """Build a Monday-first month grid with per-day scheduled/published counts.
+
+    ``agenda_content`` rows carry ``agenda_day`` as an ISO date string
+    (``YYYY-MM-DD``) or "Date unavailable". Weeks stop after the week
+    containing the last day of the month.
+    """
+
+    counts = {}
+    for item in agenda_content:
+        day = str(item.get("agenda_day") or "")
+        if not day or day == "Date unavailable":
+            continue
+        try:
+            parsed = date.fromisoformat(day[:10])
+        except ValueError:
+            continue
+        if parsed.year == year and parsed.month == month:
+            counts[parsed.day] = counts.get(parsed.day, 0) + 1
+
+    first = date(year, month, 1)
+    _, last_day = monthrange(year, month)
+    last = date(year, month, last_day)
+    cursor = first - timedelta(days=first.weekday())
+    weeks = []
+    while cursor <= last:
+        week = []
+        for _ in range(7):
+            in_month = cursor.month == month
+            week.append(
+                {
+                    "day": cursor.day if in_month else None,
+                    "date": cursor.isoformat(),
+                    "count": counts.get(cursor.day, 0) if in_month else 0,
+                    "is_today": cursor == today,
+                }
+            )
+            cursor += timedelta(days=1)
+        weeks.append(week)
+    return weeks
+
+
+def _calendar_month_param(value):
+    """Parse a ``YYYY-MM`` month parameter; fall back to the current month."""
+
+    today = datetime.now(ZoneInfo("Africa/Casablanca")).date()
+    candidate = str(value or "").strip()
+    try:
+        year_text, month_text = candidate.split("-", 1)
+        year, month = int(year_text), int(month_text)
+        if 2000 <= year <= 2100 and 1 <= month <= 12:
+            return year, month, today
+    except (AttributeError, ValueError):
+        pass
+    return today.year, today.month, today
+
+
 def register_tenant_dashboard(app) -> None:
     dashboard = Blueprint(
         "tenant_dashboard",
@@ -1587,19 +1673,45 @@ def register_tenant_dashboard(app) -> None:
             selected_range=selected_range,
         )
 
-    @dashboard.get("/support")
+    @dashboard.route("/support", methods=["GET", "POST"])
     @_require_tenant
     def app_support(
         user,
         accounts,
         selected,
     ):
+        support_error = None
+        support_message = None
+        support_form = {"subject": "", "body": ""}
+        if request.method == "POST":
+            if not validate_csrf_token(request_csrf_token()):
+                return _safe_content_update_error()
+            subject = str(request.form.get("subject") or "").strip()
+            body = str(request.form.get("body") or "").strip()
+            support_form = {"subject": subject, "body": body}
+            if not subject or not body:
+                support_error = "Write a subject and a message first."
+            elif len(subject) > 120 or len(body) > 5000:
+                support_error = "Keep the subject under 120 characters and the message under 5000 characters."
+            elif not _rate_limit_allowed("support", limit=3, window_seconds=3600):
+                support_error = "Too many support messages. Please wait an hour and try again."
+            else:
+                from auth import send_support_message
+
+                if send_support_message(user, subject, body):
+                    support_message = "Your message has been sent. We will reply to {email}."
+                    support_form = {"subject": "", "body": ""}
+                else:
+                    support_error = "Your message could not be sent. Please email support directly."
         return _render_page(
             "app_support.html",
             user=user,
             accounts=accounts,
             selected=selected,
             support_email=SUPPORT_EMAIL,
+            support_error=support_error,
+            support_message=support_message,
+            support_form=support_form,
         )
 
     @dashboard.get("/accounts")
@@ -2057,7 +2169,7 @@ def register_tenant_dashboard(app) -> None:
                         user,
                         accounts,
                         selected,
-                        content_error="Enter a public HTTPS image link without embedded credentials.",
+                        content_error=CONTENT_IMAGE_URL_MESSAGE,
                         content_form=content_form,
                         status=400,
                     )
@@ -2471,6 +2583,16 @@ def register_tenant_dashboard(app) -> None:
             except SQLAlchemyError:
                 return _workspace_unavailable()
 
+        year, month, today = _calendar_month_param(request.args.get("month"))
+        if month == 1:
+            previous_month = f"{year - 1:04d}-12"
+            next_month = f"{year:04d}-02"
+        elif month == 12:
+            previous_month = f"{year:04d}-11"
+            next_month = f"{year + 1:04d}-01"
+        else:
+            previous_month = f"{year:04d}-{month - 1:02d}"
+            next_month = f"{year:04d}-{month + 1:02d}"
         return _render_page(
             "app_scheduler.html",
             user=user,
@@ -2478,6 +2600,11 @@ def register_tenant_dashboard(app) -> None:
             selected=selected,
             agenda_content=agenda_content,
             selected_content_status=selected_content_status,
+            calendar_label=f"{month_name[month]} {year}",
+            calendar_weeks=_calendar_month_grid(agenda_content, year, month, today),
+            calendar_month=f"{year:04d}-{month:02d}",
+            calendar_previous_month=previous_month,
+            calendar_next_month=next_month,
         )
 
     @dashboard.get("/analytics")
@@ -2767,12 +2894,17 @@ def register_tenant_dashboard(app) -> None:
     ):
         internal_prompt_access = current_user_has_legacy_workspace_access()
         automation_error = None
+        automation_draft_saved = False
         if request.method == "POST":
             if not validate_csrf_token(
                 request_csrf_token()
             ):
                 return _safe_automation_update_error()
 
+            # "Save draft" stores the settings without turning automation
+            # on, like Content's "Save draft" stores a post without
+            # publishing it.
+            is_draft_save = request.form.get("submit_action") == "draft"
             if getattr(selected, "is_legacy", False):
                 # The legacy bot reads its delivery mode from the same
                 # config store, so delivery-mode saves are allowed; every
@@ -2782,7 +2914,10 @@ def register_tenant_dashboard(app) -> None:
                 updated = _update_automation_config(
                     selected,
                     internal_prompt_access=internal_prompt_access,
+                    force_disabled=is_draft_save,
                 )
+            if updated is True and is_draft_save:
+                automation_draft_saved = True
 
             if updated is _DATABASE_UNAVAILABLE:
                 return _workspace_unavailable()
@@ -2816,7 +2951,8 @@ def register_tenant_dashboard(app) -> None:
             accounts=accounts,
             selected=selected,
             automation=automation,
-            automation_saved=request.method == "POST" and automation_error is None,
+            automation_saved=request.method == "POST" and automation_error is None and not automation_draft_saved,
+            automation_draft_saved=automation_draft_saved,
             automation_error=automation_error,
             smart_reply_tones=SMART_REPLY_TONES,
             internal_prompt_access=internal_prompt_access,

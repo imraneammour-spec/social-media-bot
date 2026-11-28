@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import formataddr
 from functools import wraps
 from typing import Callable, TypeVar
 from urllib.parse import urlsplit
@@ -93,6 +94,16 @@ EMAIL_VERIFICATION_SALT = "postenza-email-verification"
 EMAIL_VERIFICATION_NONCE_KEY = "email_verification_nonce"
 EMAIL_VERIFICATION_RESEND_LIMIT = 3
 EMAIL_VERIFICATION_RESEND_WINDOW_SECONDS = 3600
+
+# Password reset mirrors the email-verification token shape: a signed,
+# single-use, expiring token whose random nonce is stored on the user
+# until it is consumed or replaced. The reset link expires after 24 hours
+# and at most 3 reset emails are issued per hour per client.
+PASSWORD_RESET_TOKEN_MAX_AGE_SECONDS = 86400
+PASSWORD_RESET_SALT = "postenza-password-reset"
+PASSWORD_RESET_NONCE_KEY = "password_reset_nonce"
+PASSWORD_RESET_REQUEST_LIMIT = 3
+PASSWORD_RESET_REQUEST_WINDOW_SECONDS = 3600
 
 ONBOARDING_USE_CASE_OPTIONS = tuple(zip(USE_CASE_VALUES, (
     "Grow my own Instagram account",
@@ -505,6 +516,116 @@ def issue_email_verification_token(user: User) -> str | None:
     return token
 
 
+def _password_reset_serializer() -> URLSafeTimedSerializer:
+    """Sign password-reset tokens with Flask's secret key (no new dependency)."""
+
+    return URLSafeTimedSerializer(str(current_app.secret_key), salt=PASSWORD_RESET_SALT)
+
+
+def _pending_password_reset_nonce(preferences: object) -> str | None:
+    if isinstance(preferences, dict):
+        nonce = preferences.get(PASSWORD_RESET_NONCE_KEY)
+        if isinstance(nonce, str) and nonce:
+            return nonce
+    return None
+
+
+def issue_password_reset_token(user: User) -> str | None:
+    """Create a signed, single-use, expiring password-reset token."""
+
+    state = _auth_state()
+    if not state.session_factory:
+        return None
+    nonce = secrets.token_urlsafe(24)
+    token = _password_reset_serializer().dumps(
+        {"user_id": str(user.id), "email": user.email, "nonce": nonce}
+    )
+    try:
+        with state.session_factory.begin() as db_session:
+            stored = db_session.get(User, user.id)
+            if stored is None:
+                return None
+            preferences = dict(stored.notification_preferences or {})
+            preferences[PASSWORD_RESET_NONCE_KEY] = nonce
+            stored.notification_preferences = preferences
+    except SQLAlchemyError:
+        return None
+    return token
+
+
+def _smtp_sender_display_name() -> str:
+    """Return the configured sender as a 'Postenza <address>' From value."""
+
+    configuration = _smtp_configuration()
+    sender = str(configuration["sender"]) if configuration else "no-reply@postenza.app"
+    return formataddr(("Postenza", sender))
+
+
+def _send_password_reset_message(address: str, reset_url: str) -> bool:
+    """Send a password-reset email with an HTML button and a plain-text fallback."""
+
+    configuration = _smtp_configuration()
+    if configuration is None:
+        return False
+    message = EmailMessage()
+    message["From"] = _smtp_sender_display_name()
+    message["To"] = address
+    message["Subject"] = "Reset your Postenza password"
+    message.set_content(
+        "Hi,\n\n"
+        "We received a request to reset the password for your Postenza account.\n"
+        "Reset your password here:\n"
+        f"{reset_url}\n\n"
+        "This link expires in 24 hours. If you did not request a password reset, "
+        "ignore this email — your password will not change.\n"
+    )
+    message.add_alternative(
+        "<html><body style=\"font-family: sans-serif; color: #1c1b22; line-height: 1.6;\">"
+        "<p>Hi,</p>"
+        "<p>We received a request to reset the password for your Postenza account.</p>"
+        "<p><a href=\""
+        + reset_url
+        + "\" style=\"display: inline-block; padding: 12px 24px; background-color: #5b3df5; "
+        "color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: bold;\">"
+        "Reset password</a></p>"
+        "<p>If the button does not work, copy and paste this link into your browser:<br>"
+        + reset_url
+        + "</p>"
+        "<p>This link expires in 24 hours. If you did not request a password reset, "
+        "ignore this email — your password will not change.</p>"
+        "</body></html>",
+        subtype="html",
+    )
+    delivered = _deliver_email(message)
+    if not delivered:
+        current_app.logger.warning("Password reset message could not be sent.")
+    return delivered
+
+
+def send_password_reset_email(user: User) -> str:
+    """Issue a reset token and deliver it; 'sent', 'logged', or 'unavailable'.
+
+    When no SMTP server is configured the reset link is written to the
+    server log instead, so the flow still works in development. The token
+    itself is never rendered on a user-facing page.
+    """
+
+    token = issue_password_reset_token(user)
+    if token is None:
+        return "unavailable"
+    reset_url = url_for("reset_password", token=token, _external=True)
+    if _send_password_reset_message(str(user.email), reset_url):
+        return "sent"
+    if _smtp_configuration() is None:
+        current_app.logger.warning(
+            "SMTP is not configured; password reset link for %s: %s",
+            user.email,
+            reset_url,
+        )
+        return "logged"
+    return "unavailable"
+
+
 def _smtp_configuration() -> dict[str, object] | None:
     """Read optional stdlib SMTP settings; None when email is unconfigured."""
 
@@ -563,43 +684,42 @@ def _deliver_email(message: EmailMessage) -> bool:
 
 
 def _send_email_message(address: str, verification_url: str) -> bool:
-    """Send one plain-text verification email with stdlib SMTP only."""
+    """Send a verification email with an HTML button and a plain-text fallback."""
 
     configuration = _smtp_configuration()
     if configuration is None:
         return False
     message = EmailMessage()
-    message["From"] = str(configuration["sender"])
+    message["From"] = _smtp_sender_display_name()
     message["To"] = address
     message["Subject"] = "Verify your Postenza email address"
     message.set_content(
         "Welcome to Postenza.\n\n"
         "Verify your email address to connect Instagram:\n"
         f"{verification_url}\n\n"
-        "This link expires in 24 hours. If you did not create a Postenza "
-        "account, ignore this email.\n"
+        "This link expires in 24 hours. If you did not create a Postenza account, ignore this email.\n"
     )
-    try:
-        if configuration["port"] == 465:
-            server = smtplib.SMTP_SSL(
-                str(configuration["host"]), int(configuration["port"]), timeout=30
-            )
-        else:
-            server = smtplib.SMTP(
-                str(configuration["host"]), int(configuration["port"]), timeout=30
-            )
-            if configuration["use_tls"]:
-                server.starttls()
-        with server:
-            if configuration["username"] and configuration["password"]:
-                server.login(
-                    str(configuration["username"]), str(configuration["password"])
-                )
-            server.send_message(message)
-    except (OSError, smtplib.SMTPException):
+    message.add_alternative(
+        "<html><body style=\"font-family: sans-serif; color: #1c1b22; line-height: 1.6;\">"
+        "<p>Welcome to Postenza.</p>"
+        "<p>Verify your email address to connect Instagram:</p>"
+        "<p><a href=\""
+        + verification_url
+        + "\" style=\"display: inline-block; padding: 12px 24px; background-color: #5b3df5; "
+        "color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: bold;\">"
+        "Verify email</a></p>"
+        "<p>If the button does not work, copy and paste this link into your browser:<br>"
+        + verification_url
+        + "</p>"
+        "<p>This link expires in 24 hours. If you did not create a Postenza account, "
+        "ignore this email.</p>"
+        "</body></html>",
+        subtype="html",
+    )
+    delivered = _deliver_email(message)
+    if not delivered:
         current_app.logger.warning("Email verification message could not be sent.")
-        return False
-    return True
+    return delivered
 
 
 def send_trial_reminder_email(user: User, days_remaining: int) -> bool:
@@ -620,9 +740,7 @@ def send_trial_reminder_email(user: User, days_remaining: int) -> bool:
     ) + "/app/billing"
     message = EmailMessage()
     configuration = _smtp_configuration()
-    message["From"] = (
-        str(configuration["sender"]) if configuration else "no-reply@postenza.app"
-    )
+    message["From"] = _smtp_sender_display_name()
     message["To"] = str(user.email)
     message["Subject"] = (
         f"Your Postenza free trial ends in {days_remaining} days"
@@ -639,6 +757,33 @@ def send_trial_reminder_email(user: User, days_remaining: int) -> bool:
     delivered = _deliver_email(message)
     if not delivered:
         current_app.logger.warning("Trial reminder email could not be sent.")
+    return delivered
+
+
+def send_support_message(user: User, subject: str, body: str) -> bool:
+    """Email a support request from the dashboard to the support address.
+
+    Uses the same stdlib SMTP settings as verification email. The
+    user's address is the Reply-To so support can answer directly.
+    Returns False when SMTP is unconfigured or delivery fails.
+    """
+
+    if _smtp_configuration() is None or not user.email:
+        return False
+    message = EmailMessage()
+    message["From"] = _smtp_sender_display_name()
+    message["To"] = SUPPORT_EMAIL
+    message["Reply-To"] = str(user.email)
+    message["Subject"] = f"[Postenza support] {subject}"
+    message.set_content(
+        "A Postenza user wrote from the dashboard support form.\n\n"
+        f"From: {user.display_name or ''} <{user.email}>\n"
+        f"Subject: {subject}\n\n"
+        f"{body}\n"
+    )
+    delivered = _deliver_email(message)
+    if not delivered:
+        current_app.logger.warning("Support message could not be sent.")
     return delivered
 
 
@@ -729,6 +874,7 @@ def _auth_shell_context() -> dict[str, object]:
 
     locale = locale_context(session_locale(session))
     home_endpoint = "home" if "home" in current_app.view_functions else None
+    notice = session.pop("auth_notice", None)
     return {
         "csrf_token": csrf_token(),
         "locale": locale,
@@ -738,6 +884,7 @@ def _auth_shell_context() -> dict[str, object]:
         "terms_url": url_for("terms") if "terms" in current_app.view_functions else "/terms",
         "privacy_url": url_for("privacy") if "privacy" in current_app.view_functions else "/privacy",
         "support_email": SUPPORT_EMAIL,
+        "notice": notice if isinstance(notice, str) and notice else None,
         "t": lambda key, **values: translate(locale["code"], key, **values),
     }
 
@@ -820,8 +967,90 @@ def _verify_email_success_redirect():
 
     user = get_current_user()
     if user is None:
+        session["auth_notice"] = "Email verified"
         return redirect(url_for("login"))
-    return redirect(post_login_destination(user))
+    destination = post_login_destination(user)
+    if destination == url_for("onboarding"):
+        session["auth_notice"] = "Email verified"
+    return redirect(destination)
+
+
+def _reset_password_error(message: str):
+    """Render the reset page with an error and a link to request a new link."""
+
+    return (
+        render_template(
+            "auth_reset_password.html",
+            error=message,
+            token=None,
+            current_user=get_current_user(),
+            **_auth_shell_context(),
+        ),
+        400,
+    )
+
+
+def _load_password_reset_user(token: str):
+    """Validate a reset token; return (user, payload, error_message)."""
+
+    try:
+        payload = _password_reset_serializer().loads(
+            token, max_age=PASSWORD_RESET_TOKEN_MAX_AGE_SECONDS
+        )
+    except SignatureExpired:
+        return None, None, "This password reset link has expired. Request a new one below."
+    except BadSignature:
+        return None, None, "This password reset link is invalid. Request a new one below."
+    if not isinstance(payload, dict):
+        return None, None, "This password reset link is invalid. Request a new one below."
+    user_id = payload.get("user_id")
+    email = payload.get("email")
+    nonce = payload.get("nonce")
+    try:
+        user_uuid = uuid.UUID(str(user_id))
+    except (TypeError, ValueError, AttributeError):
+        return None, None, "This password reset link is invalid. Request a new one below."
+    if not isinstance(email, str) or not isinstance(nonce, str):
+        return None, None, "This password reset link is invalid. Request a new one below."
+    state = _auth_state()
+    if state.session_factory is None:
+        return None, None, "Authentication service is unavailable."
+    try:
+        with state.session_factory() as db_session:
+            user = db_session.get(User, user_uuid)
+            if user is None or user.email != email or user.status != "active":
+                return None, None, "This password reset link is invalid. Request a new one below."
+            if _pending_password_reset_nonce(user.notification_preferences) != nonce:
+                return (
+                    None,
+                    None,
+                    "This password reset link has already been used or replaced. "
+                    "Request a new one below.",
+                )
+    except SQLAlchemyError:
+        return None, None, "Authentication service is unavailable."
+    return user, payload, None
+
+
+def _instagram_connection_error(message: str, *, code: str, guidance: str, status: int):
+    """Render a branded Instagram-connection error page, never plain text.
+
+    The error code is a stable, non-secret identifier (shown so support can
+    match it to the server log); the diagnostic stage is logged server-side
+    only and never rendered.
+    """
+
+    return (
+        render_template(
+            "auth_instagram_error.html",
+            error=message,
+            error_code=code,
+            guidance=guidance,
+            current_user=get_current_user(),
+            **_auth_shell_context(),
+        ),
+        status,
+    )
 
 
 def register_auth_routes(app) -> None:
@@ -958,6 +1187,106 @@ def register_auth_routes(app) -> None:
         send_email_verification(user)
         return redirect(url_for("onboarding"), code=303)
 
+    @app.route("/forgot-password", methods=["GET", "POST"])
+    def request_password_reset():
+        """Request a password-reset email; the reply never reveals if the account exists."""
+
+        if not authentication_available():
+            return _unavailable_response()
+        if request.method == "GET":
+            return _auth_template("auth_forgot_password.html")
+        if not validate_csrf_token(request_csrf_token()):
+            return _auth_template("auth_forgot_password.html", status=400, error="Invalid form token. Refresh and try again.")
+        if not _rate_limit_allowed(
+            "request-password-reset",
+            limit=PASSWORD_RESET_REQUEST_LIMIT,
+            window_seconds=PASSWORD_RESET_REQUEST_WINDOW_SECONDS,
+        ):
+            return _auth_template("auth_forgot_password.html", status=429, error="Too many attempts. Try again later.")
+        email = str(request.form.get("email") or "").strip().lower()
+        if email and "@" in email and len(email) <= 254:
+            state = _auth_state()
+            try:
+                with state.session_factory() as db_session:  # type: ignore[union-attr]
+                    user = db_session.scalar(select(User).where(User.email == email))
+            except SQLAlchemyError:
+                return _unavailable_response()
+            if user is not None and user.status == "active":
+                send_password_reset_email(user)
+        return (
+            render_template(
+                "auth_forgot_password.html",
+                sent=True,
+                **_auth_shell_context(),
+            ),
+            200,
+        )
+
+    @app.route("/reset-password", methods=["GET", "POST"])
+    def reset_password():
+        """Consume a signed reset link, set a new password, and sign the user in."""
+
+        if not authentication_available():
+            return _unavailable_response()
+        token = str(
+            request.args.get("token") or request.form.get("token") or ""
+        )
+        if request.method == "GET":
+            _, _, error = _load_password_reset_user(token)
+            if error:
+                return _reset_password_error(error)
+            return render_template(
+                "auth_reset_password.html",
+                token=token,
+                **_auth_shell_context(),
+            )
+        if not validate_csrf_token(request_csrf_token()):
+            return render_template(
+                "auth_reset_password.html",
+                token=token,
+                error="Invalid form token. Refresh and try again.",
+                **_auth_shell_context(),
+            ), 400
+        user, payload, error = _load_password_reset_user(token)
+        if error:
+            return _reset_password_error(error)
+        password = str(request.form.get("password") or "")
+        if len(password) < 12:
+            return render_template(
+                "auth_reset_password.html",
+                token=token,
+                error="Use a password with at least 12 characters.",
+                **_auth_shell_context(),
+            ), 400
+        state = _auth_state()
+        try:
+            with state.session_factory.begin() as db_session:  # type: ignore[union-attr]
+                stored = db_session.get(User, user.id)
+                if stored is None or stored.status != "active":
+                    return _reset_password_error(
+                        "This password reset link is invalid. Request a new one below."
+                    )
+                if _pending_password_reset_nonce(
+                    stored.notification_preferences
+                ) != payload.get("nonce"):
+                    return _reset_password_error(
+                        "This password reset link has already been used or replaced. "
+                        "Request a new one below."
+                    )
+                stored.password_hash = generate_password_hash(password)
+                preferences = dict(stored.notification_preferences or {})
+                preferences.pop(PASSWORD_RESET_NONCE_KEY, None)
+                stored.notification_preferences = preferences
+        except SQLAlchemyError:
+            return _unavailable_response()
+        with state.session_factory() as db_session:  # type: ignore[union-attr]
+            user = db_session.get(User, user.id)
+            if user is None:
+                return _unavailable_response()
+            rotate_authenticated_session(user)
+        session["auth_notice"] = "Your password has been reset."
+        return redirect(post_login_destination(user))
+
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if not authentication_available():
@@ -1033,7 +1362,16 @@ def register_auth_routes(app) -> None:
                 redirect_uri=redirect_uri,
             )
         except OAuthConfigurationError:
-            return _auth_ui_text("Instagram connection configuration is unavailable."), 503
+            current_app.logger.warning("oauth_configuration_unavailable")
+            return _instagram_connection_error(
+                "Instagram connection configuration is unavailable.",
+                code="CONFIGURATION_UNAVAILABLE",
+                guidance=(
+                    "Postenza could not load its Instagram connection settings. "
+                    "Please try again later or contact support."
+                ),
+                status=503,
+            )
         state = issue_instagram_oauth_state(user.id)
         return redirect(configuration.authorization_url(state))
 
@@ -1047,15 +1385,39 @@ def register_auth_routes(app) -> None:
             consume_instagram_oauth_state(request.args.get("state"), user.id)
         except OAuthStateError as error:
             current_app.logger.warning(error.diagnostic_stage)
-            return _auth_ui_text("Instagram authorization could not be completed."), 400
+            return _instagram_connection_error(
+                "Instagram authorization could not be completed.",
+                code="AUTHORIZATION_INCOMPLETE",
+                guidance=(
+                    "The Instagram authorization did not finish. "
+                    "Try connecting again from onboarding."
+                ),
+                status=400,
+            )
 
         if any(request.args.get(name) for name in ("error", "error_reason", "error_description")):
             current_app.logger.warning(OAUTH_CALLBACK_STAGE_PROVIDER_DENIED)
-            return _auth_ui_text("Instagram authorization could not be completed."), 400
+            return _instagram_connection_error(
+                "Instagram authorization could not be completed.",
+                code="AUTHORIZATION_INCOMPLETE",
+                guidance=(
+                    "The Instagram authorization did not finish. "
+                    "Try connecting again from onboarding."
+                ),
+                status=400,
+            )
         authorization_code = request.args.get("code")
         if not isinstance(authorization_code, str) or not authorization_code:
             current_app.logger.warning(OAUTH_CALLBACK_STAGE_AUTHORIZATION_CODE_MISSING)
-            return _auth_ui_text("Instagram authorization could not be completed."), 400
+            return _instagram_connection_error(
+                "Instagram authorization could not be completed.",
+                code="AUTHORIZATION_INCOMPLETE",
+                guidance=(
+                    "The Instagram authorization did not finish. "
+                    "Try connecting again from onboarding."
+                ),
+                status=400,
+            )
         try:
             redirect_uri = resolve_instagram_oauth_redirect_uri(
                 request.host,
@@ -1079,8 +1441,34 @@ def register_auth_routes(app) -> None:
                 token_result=token_result,
                 keyring=keyring,
             )
-        except (OAuthConfigurationError, CredentialConfigurationError):
-            return _auth_ui_text("Instagram connection configuration is unavailable."), 503
+        except OAuthConfigurationError:
+            # The OAuth settings (app id, app secret, redirect URI) failed to
+            # load. This is logged with a safe stage name only — never a value.
+            current_app.logger.warning("oauth_configuration_unavailable")
+            return _instagram_connection_error(
+                "Instagram connection configuration is unavailable.",
+                code="CONFIGURATION_UNAVAILABLE",
+                guidance=(
+                    "Postenza could not load its Instagram connection settings. "
+                    "Please try again later or contact support."
+                ),
+                status=503,
+            )
+        except CredentialConfigurationError:
+            # The credential encryption keyring failed to load (missing active
+            # key id, or the active key id does not match a stored key, or a
+            # stored key is not a valid Fernet key). Logged with a safe stage
+            # name only — never a key id or value.
+            current_app.logger.warning("credential_keyring_unavailable")
+            return _instagram_connection_error(
+                "Instagram connection configuration is unavailable.",
+                code="CONFIGURATION_UNAVAILABLE",
+                guidance=(
+                    "Postenza could not load its Instagram connection settings. "
+                    "Please try again later or contact support."
+                ),
+                status=503,
+            )
         except OAuthExchangeError as error:
             current_app.logger.warning(OAUTH_CALLBACK_STAGE_TOKEN_EXCHANGE_FAILED)
             if error.diagnostic_stage == OAUTH_CALLBACK_STAGE_PERMISSIONS_INVALID:
@@ -1097,17 +1485,49 @@ def register_auth_routes(app) -> None:
                 )
             else:
                 current_app.logger.warning(error.diagnostic_stage)
-            return _auth_ui_text("Instagram connection could not be completed."), 502
+            return _instagram_connection_error(
+                "Instagram connection could not be completed.",
+                code="CONNECTION_FAILED",
+                guidance=(
+                    "Instagram could not finish the connection. "
+                    "Try again from onboarding."
+                ),
+                status=502,
+            )
         except OAuthDiscoveryError as error:
             current_app.logger.warning(error.diagnostic_stage)
-            return _auth_ui_text("Instagram connection could not be completed."), 502
+            return _instagram_connection_error(
+                "Instagram connection could not be completed.",
+                code="CONNECTION_FAILED",
+                guidance=(
+                    "Instagram could not finish the connection. "
+                    "Try again from onboarding."
+                ),
+                status=502,
+            )
         except InstagramConnectionError:
             current_app.logger.warning(OAUTH_CALLBACK_STAGE_CREDENTIAL_PERSISTENCE_FAILED)
             current_app.logger.warning(OAUTH_CALLBACK_STAGE_CONNECTION_PRECOMMIT_FAILED)
-            return _auth_ui_text("Instagram connection could not be completed."), 502
+            return _instagram_connection_error(
+                "Instagram connection could not be completed.",
+                code="CONNECTION_FAILED",
+                guidance=(
+                    "Instagram could not finish the connection. "
+                    "Try again from onboarding."
+                ),
+                status=502,
+            )
         except SQLAlchemyError:
             current_app.logger.warning(OAUTH_CALLBACK_STAGE_FINAL_TRANSACTION_FAILED)
-            return _auth_ui_text("Instagram connection could not be completed."), 502
+            return _instagram_connection_error(
+                "Instagram connection could not be completed.",
+                code="CONNECTION_FAILED",
+                guidance=(
+                    "Instagram could not finish the connection. "
+                    "Try again from onboarding."
+                ),
+                status=502,
+            )
         if not user_has_completed_onboarding(user):
             target = url_for("onboarding")
         else:
@@ -1259,6 +1679,7 @@ def install_auth_route_guard(app) -> None:
     public_endpoints = {
         "home", "privacy", "terms", "deletion", "verify_webhook", "receive_webhook",
         "login", "register", "logout", "onboarding", "auth_locale", "static",
+        "request_password_reset", "reset_password",
     }
     disabled_post_endpoints = {
         "approve_dashboard_draft", "publish_dashboard_draft", "schedule_dashboard_draft",

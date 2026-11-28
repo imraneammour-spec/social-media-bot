@@ -766,7 +766,7 @@ class InstagramConnectionPersistenceTest(unittest.TestCase):
         self.assertEqual(self._credentials(), [])
 
     def test_successful_subscribed_connection_creates_message_default_config(self):
-        """A newly connected customer account must start with polished Message defaults."""
+        """A newly connected customer account must start with polished Message defaults, disabled until opt-in."""
 
         with patch("database.instagram_connection.subscribe_oauth_account_webhooks", return_value=True):
             connected = self._complete()
@@ -776,7 +776,9 @@ class InstagramConnectionPersistenceTest(unittest.TestCase):
                 InstagramAutomationConfig.instagram_account_id == connected.id
             ))
         self.assertIsNotNone(config)
-        self.assertTrue(config.enabled)
+        # Automation is opt-in: a fresh connection never replies until
+        # the user explicitly enables it.
+        self.assertFalse(config.enabled)
         self.assertEqual(
             config.trigger_keywords,
             ["send", "info"],

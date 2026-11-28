@@ -266,14 +266,12 @@ class AuthShellPolishTest(unittest.TestCase):
             self.assertFalse(missing, (locale, sorted(missing)))
     # 11-12. Honest recovery ----------------------------------------------
 
-    def test_login_does_not_offer_a_fake_password_reset(self):
+    def test_login_offers_a_real_password_reset(self):
         page = self._page("/login")
         lowered = page.lower()
 
-        self.assertNotIn("forgot", lowered)
-        self.assertNotIn("reset", lowered)
-        self.assertNotIn("/auth/reset", page)
-        self.assertNotIn("reset_password", page)
+        self.assertIn("forgot", lowered)
+        self.assertIn("/forgot-password", page)
         # Only the login form and the locale selector may POST from here.
         actions = set(re.findall(r'action="([^"]+)"', page))
         self.assertEqual(actions, {"/login", "/auth/locale"})

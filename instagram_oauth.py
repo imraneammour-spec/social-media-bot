@@ -119,6 +119,7 @@ class InstagramAccountDiscovery:
 
     instagram_user_id: str
     username: str | None
+    profile_picture_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -517,8 +518,27 @@ def complete_instagram_token_exchange(
     )
 
 
+def _validated_profile_picture_url(value: object) -> str | None:
+    """Keep only a plain public HTTPS avatar URL (no embedded credentials)."""
+
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or len(candidate) > 2048:
+        return None
+    parsed = urlsplit(candidate)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
+        return None
+    return candidate
+
+
 def discover_instagram_account(token_result: InstagramOAuthTokenResult) -> InstagramAccountDiscovery:
-    """Discover only the authorized account's external ID and optional username."""
+    """Discover the authorized account's external ID, username and avatar."""
 
     token = getattr(token_result, "long_lived_access_token", None)
     if not isinstance(token, str) or not token:
@@ -527,7 +547,7 @@ def discover_instagram_account(token_result: InstagramOAuthTokenResult) -> Insta
         response = requests.get(
             INSTAGRAM_OAUTH_ACCOUNT_DISCOVERY_URL,
             headers={"Authorization": f"Bearer {token}"},
-            params={"fields": "user_id,username"},
+            params={"fields": "user_id,username,profile_picture_url"},
             timeout=INSTAGRAM_OAUTH_REQUEST_TIMEOUT_SECONDS,
         )
         if not bool(getattr(response, "ok", False)):
@@ -549,6 +569,9 @@ def discover_instagram_account(token_result: InstagramOAuthTokenResult) -> Insta
         return InstagramAccountDiscovery(
             instagram_user_id=instagram_user_id,
             username=username,
+            profile_picture_url=_validated_profile_picture_url(
+                payload.get("profile_picture_url")
+            ),
         )
     except OAuthDiscoveryError:
         raise

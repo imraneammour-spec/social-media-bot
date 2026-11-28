@@ -36,7 +36,8 @@ class InstagramOAuthStartFoundationTest(unittest.TestCase):
         self.engine = create_engine(self.database_url)
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
-        self.app = Flask(__name__)
+        template_dir = Path(__file__).resolve().parents[1] / "dashboard" / "templates"
+        self.app = Flask(__name__, template_folder=str(template_dir))
         configure_auth(
             self.app,
             database_url=self.database_url,

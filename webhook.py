@@ -322,6 +322,8 @@ else:
 
 @app.route("/", methods=["GET"])
 def home():
+    from database.billing import plans
+
     locale = locale_context(session_locale(session))
     public_origin = validated_public_origin(PUBLIC_BASE_URL)
     if public_origin is None and IS_PRODUCTION:
@@ -347,7 +349,8 @@ def home():
         locale=locale,
         locale_options=LOCALE_META,
         og_image_url=og_image_url,
-        t=lambda key: translate(locale["code"], key),
+        plans=plans(),
+        t=lambda key, **values: translate(locale["code"], key, **values),
     )
 
 

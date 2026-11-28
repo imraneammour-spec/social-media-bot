@@ -27,7 +27,10 @@ DEFAULT_PLANS = {
               "analytics": False, "trial_days": TRIAL_DAYS,
               "price_monthly_usd": 0, "price_annual_usd": 0,
               "price_monthly_mad": 0, "price_annual_mad": 0},
-    "starter": {"name": "Starter", "accounts": 1, "content": -1, "ai": 200, "seats": 1,
+    # Starter AI uses are 300, not 200: a paid tier must never be worse
+    # than the free Trial (300 AI uses/mo) on any allowance. Starter's
+    # advantage over Trial is unlimited scheduled posts (Trial: 30/mo).
+    "starter": {"name": "Starter", "accounts": 1, "content": -1, "ai": 300, "seats": 1,
                 "analytics": False, "trial_days": 0,
                 "price_monthly_usd": 9, "price_annual_usd": 7,
                 "price_monthly_mad": 90, "price_annual_mad": 70},

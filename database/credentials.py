@@ -18,7 +18,11 @@ from .ownership import resolve_owned_instagram_account
 
 ACTIVE_KEY_ID_ENV = "INSTAGRAM_CREDENTIAL_ACTIVE_KEY_ID"
 KEY_ENV_PREFIX = "INSTAGRAM_CREDENTIAL_KEY_"
-KEY_ID_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+# Key ids name INSTAGRAM_CREDENTIAL_KEY_<id> variables, so they must stay
+# safe env-var suffixes — but they may start with a digit: a numeric id
+# such as "1" is a legitimate rotation label, and rejecting it broke the
+# Instagram callback (the keyring loads only there, after token exchange).
+KEY_ID_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9_]{0,63}$")
 
 
 class CredentialConfigurationError(ValueError):

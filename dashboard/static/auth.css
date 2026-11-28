@@ -11,6 +11,9 @@
     --danger: #b42318;
     --danger-surface: #fef3f2;
     --danger-border: #fecdca;
+    --success: #067647;
+    --success-surface: #ecfdf3;
+    --success-border: #a6f4c5;
     --radius: 20px;
     --radius-sm: 10px;
     --shadow: 0 18px 50px rgba(7, 20, 51, .12);
@@ -116,6 +119,16 @@ body.auth-page {
     border-radius: var(--radius-sm);
     background: var(--danger-surface);
     color: var(--danger);
+    font-weight: 650;
+}
+
+.auth-success {
+    margin: 18px 0 0;
+    padding: 12px 14px;
+    border: 1px solid var(--success-border);
+    border-radius: var(--radius-sm);
+    background: var(--success-surface);
+    color: var(--success);
     font-weight: 650;
 }
 

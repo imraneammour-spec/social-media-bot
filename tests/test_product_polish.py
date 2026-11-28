@@ -209,7 +209,7 @@ class ProductPolishTest(unittest.TestCase):
         self.assertEqual(response.content_type, "text/html; charset=utf-8")
         error_page = response.get_data(as_text=True)
         self.assertIn('class="alert alert-error" role="alert"', error_page)
-        self.assertIn("Saisissez un lien HTTPS public vers une image", error_page)
+        self.assertIn("Une image est requise pour enregistrer un brouillon.", error_page)
         self.assertIn('value="http://example.com/a.jpg"', error_page)
         self.assertIn("My caption", error_page)
         with self.Session() as session:

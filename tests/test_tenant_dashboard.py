@@ -244,9 +244,16 @@ class TenantDashboardTest(unittest.TestCase):
             session.add(no_account_user)
             session.flush()
         self._login_as(no_account_user)
+        # No silent bounce to onboarding: /app shows the no-account
+        # banner page with a Connect Instagram button instead.
         response = self.client.get("/app")
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(response.headers["Location"].endswith("/onboarding"))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Instagram is not connected yet", response.data)
+        self.assertIn(b"Connect Instagram", response.data)
+        self.assertIn(b"/onboarding", response.data)
+        # Actions still need an account.
+        response = self.client.post("/app/content/drafts/create", data={})
+        self.assertEqual(response.status_code, 404)
 
     def test_legacy_owner_login_destination_is_tenant_overview(self):
         with self.app.test_request_context("/login"):
@@ -431,6 +438,40 @@ class TenantDashboardTest(unittest.TestCase):
             '<input id="automation_enabled" type="checkbox" name="enabled" checked>',
             automations,
         )
+
+    def test_support_form_validates_and_sends(self):
+        """The support page offers a real form, not just a Hotmail address."""
+
+        from unittest.mock import patch
+
+        self._login_as(self.owner_a)
+        page = self.client.get("/app/support").get_data(as_text=True)
+        self.assertIn("Write to support", page)
+        self.assertIn("imran-ichiigo@hotmail.com", page)
+        token = re.search(
+            r'name="csrf_token" value="([^"]+)"', page
+        ).group(1)
+
+        response = self.client.post(
+            "/app/support",
+            data={"csrf_token": token, "subject": "", "body": ""},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Write a subject and a message first.", response.get_data(as_text=True))
+
+        with patch("auth.send_support_message", return_value=True) as send:
+            response = self.client.post(
+                "/app/support",
+                data={
+                    "csrf_token": token,
+                    "subject": "Billing question",
+                    "body": "When does my trial end?",
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Your message has been sent.", response.get_data(as_text=True))
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[1], "Billing question")
 
     def test_app_onboarding_redirects_to_onboarding(self):
         self._login_as(self.owner_a)
@@ -1558,6 +1599,12 @@ class TenantDashboardTest(unittest.TestCase):
 
         page = self.client.get(f"/app/scheduler?account={selected}").get_data(as_text=True)
 
+        # The calendar is a real month grid now, not just an agenda list.
+        from calendar import month_name
+
+        self.assertIn("calendar-grid", page)
+        self.assertIn(f"{month_name[now.month]} {now.year}", page)
+        self.assertIn("calendar-day-busy", page)
         for label in ("Publishing agenda", "All", "Scheduled", "Published", "Needs attention"):
             self.assertIn(label, page)
         for caption in ("Agenda scheduled image", "Agenda published image", "Agenda needs review"):

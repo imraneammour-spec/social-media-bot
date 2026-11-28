@@ -53,7 +53,10 @@ class InstagramOAuthCallbackTest(unittest.TestCase):
         self.engine = create_engine(self.database_url)
         Base.metadata.create_all(self.engine)
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
-        self.app = Flask(__name__)
+        self.app = Flask(
+            __name__,
+            template_folder=str(Path(__file__).resolve().parents[1] / "dashboard" / "templates"),
+        )
         configure_auth(
             self.app,
             database_url=self.database_url,
@@ -404,6 +407,7 @@ class InstagramOAuthCallbackTest(unittest.TestCase):
                 "id": app_scoped_id,
                 "user_id": professional_id,
                 "username": "discovered_account",
+                "profile_picture_url": "https://cdn.example.invalid/avatar.jpg",
             }),
         ) as get:
             discovery = discover_instagram_account(token_result)
@@ -411,11 +415,14 @@ class InstagramOAuthCallbackTest(unittest.TestCase):
         self.assertEqual(discovery.instagram_user_id, professional_id)
         self.assertNotEqual(discovery.instagram_user_id, app_scoped_id)
         self.assertEqual(discovery.username, "discovered_account")
+        self.assertEqual(
+            discovery.profile_picture_url, "https://cdn.example.invalid/avatar.jpg"
+        )
         self.assertTrue(INSTAGRAM_OAUTH_ACCOUNT_DISCOVERY_URL.startswith("https://"))
         get.assert_called_once_with(
             INSTAGRAM_OAUTH_ACCOUNT_DISCOVERY_URL,
             headers={"Authorization": f"Bearer {long_token}"},
-            params={"fields": "user_id,username"},
+            params={"fields": "user_id,username,profile_picture_url"},
             timeout=INSTAGRAM_OAUTH_REQUEST_TIMEOUT_SECONDS,
         )
         self.assertNotIn(long_token, repr(discovery))

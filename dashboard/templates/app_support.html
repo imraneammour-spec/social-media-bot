@@ -9,4 +9,16 @@
   <p><strong>{{ t('Email') }}:</strong> <a class="text-link" href="mailto:{{ support_email }}">{{ support_email }}</a></p>
   <a class="button button-primary" href="mailto:{{ support_email }}">{{ t('Email support') }}</a>
 </section>
+<section class="card" aria-labelledby="support-form-heading">
+  <h2 id="support-form-heading">{{ t('Write to support') }}</h2>
+  {% if support_message %}<p class="alert" role="status">{{ t(support_message, email=current_user.email) }}</p>{% endif %}
+  {% if support_error %}<p class="alert alert-error" role="alert">{{ t(support_error) }}</p>{% endif %}
+  <form method="post" action="{{ url_for('tenant_dashboard.app_support', account=selected_account.selection_ref) }}" class="settings-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>{{ t('Subject') }} <input type="text" name="subject" maxlength="120" value="{{ support_form.subject or '' }}" required></label>
+    <label>{{ t('Message') }} <textarea name="body" rows="5" maxlength="5000" required>{{ support_form.body or '' }}</textarea></label>
+    <p class="helper-text">{{ t('We reply to the email address on your account.') }}</p>
+    <div class="form-actions"><button class="button button-primary" type="submit">{{ t('Send message') }}</button></div>
+  </form>
+</section>
 {% endblock %}
