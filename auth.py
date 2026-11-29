@@ -64,6 +64,7 @@ from instagram_oauth import (
     OAUTH_CALLBACK_STAGE_FINAL_TRANSACTION_FAILED,
     OAUTH_CALLBACK_STAGE_TOKEN_EXCHANGE_FAILED,
     PUBLIC_BASE_URL,
+    validated_public_origin,
     OAUTH_CALLBACK_STAGE_CONNECTION_PRECOMMIT_FAILED,
     OAUTH_CALLBACK_STAGE_LONG_EXCHANGE_FAILED,
     complete_instagram_token_exchange,
@@ -602,6 +603,19 @@ def _send_password_reset_message(address: str, reset_url: str) -> bool:
     return delivered
 
 
+def _public_link(path: str) -> str:
+    """Build an emailed link from the trusted public origin, never the request host.
+
+    url_for(..., _external=True) trusts Host / X-Forwarded-Host (wsgi.py wraps
+    the app in ProxyFix with x_host=1), so a forged host would put a valid
+    token link on an attacker domain. validated_public_origin accepts only
+    the exact canonical origin https://postenza.app.
+    """
+
+    origin = validated_public_origin(os.environ.get("PUBLIC_BASE_URL", "")) or PUBLIC_BASE_URL
+    return f"{origin}{path}"
+
+
 def send_password_reset_email(user: User) -> str:
     """Issue a reset token and deliver it; 'sent', 'logged', or 'unavailable'.
 
@@ -613,7 +627,7 @@ def send_password_reset_email(user: User) -> str:
     token = issue_password_reset_token(user)
     if token is None:
         return "unavailable"
-    reset_url = url_for("reset_password", token=token, _external=True)
+    reset_url = _public_link(f"/reset-password?token={token}")
     if _send_password_reset_message(str(user.email), reset_url):
         return "sent"
     if _smtp_configuration() is None:
@@ -798,7 +812,7 @@ def send_email_verification(user: User) -> str:
     token = issue_email_verification_token(user)
     if token is None:
         return "unavailable"
-    verification_url = url_for("verify_email", token=token, _external=True)
+    verification_url = _public_link(f"/auth/verify-email?token={token}")
     if _send_email_message(str(user.email), verification_url):
         return "sent"
     if _smtp_configuration() is None:

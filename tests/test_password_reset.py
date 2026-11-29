@@ -115,6 +115,38 @@ class PasswordResetTest(unittest.TestCase):
             user = session.get(User, user_id)
             self.assertIn("password_reset_nonce", user.notification_preferences or {})
 
+    def test_forgot_password_link_ignores_forwarded_host(self):
+        # Host-header poisoning: the emailed reset link must always use the
+        # trusted public origin, never a forwarded host the request arrived
+        # with (production wraps the app in ProxyFix with x_host=1).
+        self._create_user("forged-host@example.test")
+        client = self._anonymous_client()
+        with self.assertLogs(self.app.logger, level="WARNING") as logs:
+            response = client.post(
+                "/forgot-password",
+                data={"csrf_token": "reset-csrf-token-32-bytes-long-ok", "email": "forged-host@example.test"},
+                headers={"X-Forwarded-Host": "evil.example.test"},
+            )
+        self.assertEqual(response.status_code, 200)
+        logged = "\n".join(logs.output)
+        self.assertIn("https://postenza.app/reset-password?token=", logged)
+        self.assertNotIn("evil.example.test", logged)
+
+    def test_public_link_ignores_request_host(self):
+        # Direct check of the helper: even inside a request to a forged
+        # host, emailed links are built from the canonical public origin.
+        from auth import _public_link
+
+        with self.app.test_request_context("/", base_url="http://evil.example.test"):
+            self.assertEqual(
+                _public_link("/reset-password?token=abc"),
+                "https://postenza.app/reset-password?token=abc",
+            )
+            self.assertEqual(
+                _public_link("/auth/verify-email?token=abc"),
+                "https://postenza.app/auth/verify-email?token=abc",
+            )
+
     def test_forgot_password_rate_limit(self):
         self._create_user("limited@example.test")
         client = self._anonymous_client()
