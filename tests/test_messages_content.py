@@ -777,7 +777,7 @@ class MessagesContentDashboardTest(unittest.TestCase):
         )
         self.assertEqual(bad_url.status_code, 400)
         self.assertIn(
-            "Enter a public HTTPS MP4 or MOV video link",
+            "A video is required to save a Reel draft.",
             bad_url.get_data(as_text=True),
         )
 

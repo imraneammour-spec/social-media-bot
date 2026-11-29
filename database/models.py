@@ -88,6 +88,7 @@ class InstagramAccount(TimestampMixin, Base):
         String(64), nullable=False, unique=True, index=True
     )
     username: Mapped[str | None] = mapped_column(String(255), index=True)
+    profile_picture_url: Mapped[str | None] = mapped_column(String(2048))
     provider: Mapped[str] = mapped_column(
         String(32), nullable=False, default="instagram", server_default="instagram"
     )

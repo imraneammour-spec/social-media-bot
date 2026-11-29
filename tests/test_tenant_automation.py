@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import uuid
 import importlib.util
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -580,31 +581,57 @@ class TenantAutomationHelperTests(unittest.TestCase):
             "Thanks for commenting 🙌 I’ve sent you a DM.",
         )
 
-    def test_initial_enabled_state_uses_account_prerequisites_not_global_environment(self):
-        """Treating an environment kill switch as tenant config eligibility must fail."""
+    def test_initial_oauth_automation_config_starts_disabled(self):
+        """A fresh connection must never reply before the user opts in.
+
+        Even when the account meets every engagement prerequisite, the
+        initial config is created disabled; automation starts only when
+        the user explicitly enables it on the automations page.
+        """
 
         helpers = self._helpers()
         now = datetime(2026, 8, 29, 12, tzinfo=timezone.utc)
-        account = InstagramAccount(
-            user_id="11111111-1111-1111-1111-111111111111",
-            instagram_user_id="17841438617458112",
-            provider="instagram",
-            connection_status="connected",
-            token_expires_at=now + timedelta(days=1),
-        )
-        credential = InstagramCredential(
-            token_ciphertext="encrypted-token",
-            encryption_key_id="TEST_KEY",
-            token_status="valid",
-            scopes=[
-                "instagram_business_manage_comments",
-                "instagram_business_manage_messages",
-            ],
-            expires_at=now + timedelta(days=1),
-        )
-        self.assertTrue(helpers.initial_automation_enabled(account, credential, now=now))
-        credential.scopes = ["instagram_business_manage_comments"]
-        self.assertFalse(helpers.initial_automation_enabled(account, credential, now=now))
+        temp_dir = TemporaryDirectory()
+        engine = create_engine(f"sqlite:///{temp_dir.name}/initial-config.db")
+        Base.metadata.create_all(engine)
+        Session = sessionmaker(bind=engine)
+        try:
+            self._assert_initial_config_disabled(helpers, Session, now)
+        finally:
+            engine.dispose()
+            temp_dir.cleanup()
+
+    def _assert_initial_config_disabled(self, helpers, Session, now):
+        with Session.begin() as session:
+            account = InstagramAccount(
+                user_id=uuid.uuid4(),
+                instagram_user_id="17841438617458112",
+                provider="instagram",
+                connection_status="connected",
+                token_expires_at=now + timedelta(days=1),
+            )
+            session.add(account)
+            session.flush()
+            credential = InstagramCredential(
+                instagram_account_id=account.id,
+                token_ciphertext="encrypted-token",
+                encryption_key_id="TEST_KEY",
+                token_status="valid",
+                scopes=[
+                    "instagram_business_manage_comments",
+                    "instagram_business_manage_messages",
+                ],
+                expires_at=now + timedelta(days=1),
+            )
+            session.add(credential)
+            session.flush()
+            config = helpers.ensure_initial_oauth_automation_config(
+                session, account=account, credential=credential, now=now
+            )
+            self.assertIsNotNone(config)
+            self.assertFalse(config.enabled)
+            self.assertEqual(config.trigger_keywords, ["send", "info"])
+            self.assertTrue(config.public_reply_enabled)
 
 
 class TenantAutomationBackfillTests(unittest.TestCase):
@@ -625,7 +652,7 @@ class TenantAutomationBackfillTests(unittest.TestCase):
         return importlib.import_module("database.tenant_automation")
 
     def test_backfill_preserves_eligible_behavior_and_skips_legacy_or_existing_rows(self):
-        """Overwriting tenant choices or enabling unusable/legacy accounts must fail."""
+        """Backfilled rows start disabled (opt-in); tenant choices are preserved."""
 
         helpers = self._helpers()
         with self.Session.begin() as session:
@@ -706,7 +733,7 @@ class TenantAutomationBackfillTests(unittest.TestCase):
                 config.instagram_account_id: config
                 for config in session.scalars(select(InstagramAutomationConfig)).all()
             }
-        self.assertTrue(configs[ids["eligible"]].enabled)
+        self.assertFalse(configs[ids["eligible"]].enabled)
         self.assertEqual(configs[ids["eligible"]].delivery_mode, "direct_message")
         self.assertEqual(
             configs[ids["eligible"]].trigger_keywords,

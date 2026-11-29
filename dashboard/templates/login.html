@@ -15,5 +15,6 @@
     <button class="button button-primary" type="submit">{{ t('Sign in') }}</button>
 </form>
 <p class="auth-note">{{ t('Need an account?') }} <a href="{{ url_for('register') }}">{{ t('Create one') }}</a></p>
+<p class="auth-note"><a href="{{ url_for('request_password_reset') }}">{{ t('Forgot password?') }}</a></p>
 <p class="auth-note">{{ t('Need help accessing your account? Contact support at {email}.', email=support_email) }}</p>
 {% endblock %}

@@ -4,6 +4,14 @@
 {% block content %}
 <section class="page-intro"><p class="eyebrow">{{ t('Publishing calendar') }}</p><h2>{{ t('See what is scheduled, shared, and ready for review.') }}</h2><p class="muted">{{ t('Manage image and Reel publishing here. Automation follow-ups have their own space under Engagement.') }}</p></section>
 
+<section class="calendar-grid-section" aria-label="{{ t('Calendar') }}">
+  <div class="section-heading"><div><p class="eyebrow">{{ t('Calendar') }}</p><h2>{{ calendar_label }}</h2></div><nav class="calendar-nav" aria-label="{{ t('Change month') }}"><a class="button button-secondary" href="{{ url_for('tenant_dashboard.app_scheduler', account=selected_account.selection_ref, month=calendar_previous_month) }}" aria-label="{{ t('Previous month') }}">&lsaquo;</a><a class="button button-secondary" href="{{ url_for('tenant_dashboard.app_scheduler', account=selected_account.selection_ref, month=calendar_next_month) }}" aria-label="{{ t('Next month') }}">&rsaquo;</a></nav></div>
+  <div class="calendar-grid" role="grid" aria-label="{{ calendar_label }}">
+    {% for weekday in ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun') %}<div class="calendar-weekday" role="columnheader">{{ t(weekday) }}</div>{% endfor %}
+    {% for week in calendar_weeks %}{% for cell in week %}<div class="calendar-day{% if cell.day is none %} calendar-day-empty{% endif %}{% if cell.is_today %} calendar-day-today{% endif %}{% if cell.count %} calendar-day-busy{% endif %}" role="gridcell">{% if cell.day is not none %}<span class="calendar-day-number">{{ cell.day }}</span>{% if cell.count %}<span class="calendar-day-count" title="{{ t('Posts on this day') }}">{{ cell.count }}</span>{% endif %}{% endif %}</div>{% endfor %}{% endfor %}
+  </div>
+</section>
+
 <section class="agenda-section" aria-label="{{ t('Content schedule') }}">
   <div class="section-heading"><div><p class="eyebrow">{{ t('Publishing agenda') }}</p><h2>{{ t('Your image posts') }}</h2></div></div>
   <nav class="segmented-nav" aria-label="{{ t('Publishing agenda filters') }}">

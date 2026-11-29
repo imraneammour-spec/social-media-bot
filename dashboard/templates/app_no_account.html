@@ -1,0 +1,15 @@
+{% extends "auth_shell.html" %}
+{% block auth_title %}{{ t('Instagram is not connected yet') }} | {{ t('product_name') }}{% endblock %}
+{% block auth_content %}
+<div class="no-account-page">
+  <h1>{{ t('Instagram is not connected yet') }}</h1>
+  <p>{{ t('Connect a professional Instagram account to unlock the dashboard: automation, content, calendar, engagement and insights.') }}</p>
+  <p>{{ t('You can already explore your billing and the published plans while you decide.') }}</p>
+  <div class="form-actions">
+    <a class="button button-primary" href="/onboarding">{{ t('Connect Instagram') }}</a>
+    <a class="button" href="/app/billing">{{ t('Billing') }}</a>
+    <a class="button" href="/pricing">{{ t('Pricing') }}</a>
+  </div>
+  <p class="helper-text">{{ t('Settings, content drafts and automation need a connected Instagram account, because that data belongs to an account.') }}</p>
+</div>
+{% endblock %}

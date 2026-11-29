@@ -50,8 +50,8 @@
   const imageBlock = document.getElementById('image-block'), videoBlock = document.getElementById('video-block');
   const caption = document.getElementById('content-caption'), captionCount = document.getElementById('caption-count');
   let timer, objectUrl, videoObjectUrl, videoTimer;
-  const invalidUrl = {{ t('Enter a public HTTPS image link without embedded credentials.')|tojson }};
-  const invalidVideoUrl = {{ t('Enter a public HTTPS MP4 or MOV video link without embedded credentials.')|tojson }};
+  const invalidUrl = {{ t('An image is required to save a draft. Upload a JPEG or paste a public HTTPS image link.')|tojson }};
+  const invalidVideoUrl = {{ t('A video is required to save a Reel draft. Upload an MP4 or MOV video or paste a public HTTPS video link.')|tojson }};
   const invalidJpeg = {{ t('Choose a valid JPEG or JPG image.')|tojson }};
   const tooLarge = {{ t('Choose a JPEG or JPG image that is 8 MB or smaller.')|tojson }};
   const invalidVideo = {{ t('Choose a valid MP4 or MOV video file.')|tojson }};

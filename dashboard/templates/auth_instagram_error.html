@@ -1,0 +1,16 @@
+{% extends "auth_shell.html" %}
+{% block auth_title %}{{ t('Instagram connection could not be completed.') }} | {{ t('product_name') }}{% endblock %}
+{% block auth_content %}
+<div class="auth-card-header">
+    <h1>{{ t('Instagram connection could not be completed.') }}</h1>
+    <p class="auth-lede">{{ t(error) }}</p>
+</div>
+{% if error_code %}
+<p class="auth-note">{{ t('Error code') }}: <code>{{ error_code }}</code></p>
+{% endif %}
+{% if guidance %}
+<p class="auth-note">{{ t(guidance) }}</p>
+{% endif %}
+<p><a class="button button-primary" href="{{ url_for('onboarding') }}">{{ t('Try again') }}</a></p>
+<p class="auth-note">{{ t('Need help accessing your account? Contact support at {email}.', email=support_email) }}</p>
+{% endblock %}

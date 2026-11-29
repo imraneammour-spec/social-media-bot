@@ -460,7 +460,7 @@ class TranslationCompletenessTest(unittest.TestCase):
             "Buy {count} credits",
             "You have used 80% of your monthly AI allowance. Further AI uses will draw on your credits once the allowance runs out.",
             "Your monthly AI allowance and your credits are both used up. Buy credits below or upgrade your plan to continue using AI.",
-            "Credit purchase is not available yet — the one-time variants still have to be set up by hand in Lemon Squeezy.",
+            "Credit purchase is not available yet.",
         ):
             for locale in ("fr", "ar"):
                 with self.subTest(key=key, locale=locale):

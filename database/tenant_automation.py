@@ -13,7 +13,6 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .models import InstagramAccount, InstagramAutomationConfig, InstagramCredential
-from .oauth_capability import oauth_engagement_prerequisites_met
 
 
 CURRENT_DEFAULT_TRIGGER_KEYWORDS = (
@@ -471,17 +470,6 @@ def current_default_followup_delay_minutes() -> int:
     return DEFAULT_FOLLOWUP_DELAY_MINUTES
 
 
-def initial_automation_enabled(
-    account: InstagramAccount | None,
-    credential: InstagramCredential | None,
-    *,
-    now: datetime | None = None,
-) -> bool:
-    """Determine tenant default eligibility without consulting global environment."""
-
-    return oauth_engagement_prerequisites_met(account, credential, now=now)
-
-
 def ensure_initial_oauth_automation_config(
     session: Session,
     *,
@@ -499,9 +487,13 @@ def ensure_initial_oauth_automation_config(
     if existing is not None:
         return existing
 
+    # Automation is opt-in: a freshly connected account must never
+    # reply to real comments before the user explicitly enables it.
+    # The pre-filled keywords/messages are only defaults for the user
+    # to review, not a live automation.
     config = InstagramAutomationConfig(
         instagram_account_id=account.id,
-        enabled=initial_automation_enabled(account, credential, now=now),
+        enabled=False,
         trigger_keywords=["send", "info"],
         public_reply_enabled=True,
         public_reply_text=DEFAULT_MESSAGE_PUBLIC_REPLY,
@@ -621,10 +613,22 @@ def backfill_oauth_automation_configs(
         if column_name in config_columns:
             config_table.append_column(column(column_name, column_type))
     created = 0
-    accounts = session.scalars(select(InstagramAccount).where(
-        InstagramAccount.provider == "instagram",
-        InstagramAccount.connection_status != "environment_managed",
-    )).all()
+    # Select through a Core table, not the ORM model: this backfill runs
+    # inside old migrations (e.g. 20260829_01), where columns added later
+    # (such as profile_picture_url) do not exist yet and an ORM select
+    # would fail with "no such column".
+    accounts_table = table(
+        "instagram_accounts",
+        column("id", Uuid()),
+        column("provider", Text()),
+        column("connection_status", Text()),
+    )
+    accounts = session.execute(
+        select(accounts_table).where(
+            accounts_table.c.provider == "instagram",
+            accounts_table.c.connection_status != "environment_managed",
+        )
+    ).all()
     for account in accounts:
         existing_account_id = session.scalar(select(
             config_table.c.instagram_account_id
@@ -637,7 +641,9 @@ def backfill_oauth_automation_configs(
         insert_values = {
             "id": uuid.uuid4(),
             "instagram_account_id": account.id,
-            "enabled": initial_automation_enabled(account, credential, now=now),
+            # Opt-in, same as a fresh connection: backfilled rows start
+            # disabled even when the account could run automation.
+            "enabled": False,
             "trigger_keywords": current_default_trigger_keywords(),
             "public_reply_enabled": True,
             "public_reply_text": current_default_public_reply_text(),

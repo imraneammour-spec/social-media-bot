@@ -180,6 +180,8 @@ class EngagementMergeTest(unittest.TestCase):
     def test_no_accounts_user_lands_on_onboarding_without_dashboard_loop(self):
         # The legacy /dashboard route now redirects to /app, so a
         # no-accounts user must not be sent there from /app (redirect loop).
+        # /app shows the no-account banner page (200) with a Connect
+        # Instagram button instead of silently bouncing to onboarding.
         with self.Session.begin() as session:
             accountless = User(
                 email="no-account@example.invalid", display_name="No Account"
@@ -188,14 +190,12 @@ class EngagementMergeTest(unittest.TestCase):
             session.flush()
         self._login_as(accountless)
         response = self.client.get("/app")
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(
-            response.headers["Location"].endswith("/onboarding"),
-            response.headers["Location"],
-        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Instagram is not connected yet", response.get_data(as_text=True))
+        self.assertIn("Connect Instagram", response.get_data(as_text=True))
         followed = self.client.get("/app", follow_redirects=True)
         self.assertEqual(followed.status_code, 200)
-        self.assertIn("onboarding", followed.request.path)
+        self.assertEqual(followed.request.path, "/app")
 
     def test_sidebar_links_to_merged_engagement_view(self):
         self._login_as(self.owner)

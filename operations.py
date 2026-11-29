@@ -1,4 +1,5 @@
 """Deployment readiness, private-page indexing controls, and safe response headers."""
+import logging
 import os
 from pathlib import Path
 
@@ -7,6 +8,8 @@ from alembic.script import ScriptDirectory
 from flask import jsonify, request
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+
+from database.oauth_deployment import oauth_deployment_readiness
 
 
 def register_operations(app):
@@ -26,7 +29,16 @@ def register_operations(app):
                 return jsonify(status="unavailable"), 503
         except SQLAlchemyError:
             return jsonify(status="unavailable"), 503
-        return jsonify(status="ready")
+        # Non-secret Instagram OAuth deployment state (keyring loads, public
+        # base URL, engagement flag). Reported only as a state name — never a
+        # value — so ops can tell a broken keyring from a healthy deploy
+        # without this endpoint ever deciding readiness itself.
+        oauth_state = oauth_deployment_readiness().state
+        if oauth_state != "ready":
+            logging.getLogger(__name__).warning(
+                "instagram_oauth_deployment_state=%s", oauth_state
+            )
+        return jsonify(status="ready", instagram_oauth=oauth_state)
 
     @app.after_request
     def headers(response):

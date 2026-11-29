@@ -194,6 +194,52 @@ class TestPhase5B1BAutomations(unittest.TestCase):
                 "New reply text",
             )
 
+    def test_automations_draft_save_keeps_automation_off(self):
+        """A draft save stores the settings without turning automation on."""
+
+        with self.client:
+            self.client.get(
+                f"/app/automations?account={self.acc_ref}"
+            )
+
+            token = csrf_token()
+
+            response = self.client.post(
+                f"/app/automations?account={self.acc_ref}",
+                data={
+                    "csrf_token": token,
+                    "enabled": "on",
+                    "submit_action": "draft",
+                    "delivery_mode": "direct_message",
+                    "message_trigger_keywords": "draft, keywords",
+                    "message_public_reply_enabled": "on",
+                    "message_public_reply_text": "Draft reply text",
+                },
+                follow_redirects=True,
+            )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b"Automation draft saved.", response.data)
+
+        with self.Session() as session:
+            config = session.scalar(
+                select(InstagramAutomationConfig).where(
+                    InstagramAutomationConfig.instagram_account_id
+                    == self.account.id
+                )
+            )
+
+            self.assertIsNotNone(config)
+            self.assertFalse(config.enabled)
+            self.assertEqual(
+                config.trigger_keywords,
+                ["draft", "keywords"],
+            )
+            self.assertEqual(
+                config.public_reply_text,
+                "Draft reply text",
+            )
+
     def test_cross_owner_ref_blocked(self):
         """Opaque account references from another owner fail closed."""
 

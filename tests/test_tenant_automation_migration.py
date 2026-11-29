@@ -113,7 +113,9 @@ class TenantAutomationMigrationTests(unittest.TestCase):
             engine.dispose()
         by_account = {row["instagram_account_id"]: row for row in configs}
         self.assertEqual(set(by_account), {eligible_id, unusable_id})
-        self.assertTrue(bool(by_account[eligible_id]["enabled"]))
+        # Backfilled rows start disabled (opt-in): a migration must never
+        # start replying to real comments on the user's behalf.
+        self.assertFalse(bool(by_account[eligible_id]["enabled"]))
         self.assertEqual(
             json.loads(by_account[eligible_id]["trigger_keywords"]),
             ["send", "info"],
