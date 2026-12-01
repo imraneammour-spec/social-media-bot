@@ -268,7 +268,7 @@ register_database_commands(app, lambda: INSTAGRAM_USER_ID)
 # Refresh them at most once every six hours instead of on every public request.
 OAUTH_PROMPT_COVER_METADATA_TTL = timedelta(hours=6)
 
-AUTO_STORY_DAILY_ENABLED = True
+AUTO_STORY_DAILY_ENABLED = False
 AUTO_STORY_DAILY_TIME = "20:00"
 AUTO_STORY_REPEAT_AFTER_DAYS = 7
 AUTO_STORY_MIN_GAP_HOURS = 6
@@ -4188,7 +4188,12 @@ def post_published_today(posts, now=None):
 
 
 def choose_daily_archive_post(posts, stories, now=None, repeat_after_days=7):
-    """Choose an older post that was not used by Daily Auto Story recently."""
+    """Choose an older post that was not used by Daily Auto Story recently.
+
+    Eligible posts rotate by day of year, so the story varies daily even
+    when the on-disk story history is lost: a dyno restart wipes
+    stories.json, which used to make the same newest post repeat daily.
+    """
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -4204,6 +4209,7 @@ def choose_daily_archive_post(posts, stories, now=None, repeat_after_days=7):
         if created and created >= cutoff:
             recently_used.add(str(story.get("source_media_id", "") or ""))
 
+    eligible = []
     for post in posts or []:
         if not isinstance(post, dict):
             continue
@@ -4213,9 +4219,12 @@ def choose_daily_archive_post(posts, stories, now=None, repeat_after_days=7):
         timestamp = _post_timestamp_utc(post)
         if timestamp and timestamp.astimezone(SCHEDULER_TIMEZONE).date() >= today_local:
             continue
-        return post
+        eligible.append(post)
 
-    return None
+    if not eligible:
+        return None
+
+    return eligible[now.timetuple().tm_yday % len(eligible)]
 
 
 def _daily_archive_image_url(post):
